@@ -1,0 +1,120 @@
+blueprint:
+  name: Presence-Based Plug Control (Multi-Room)
+  description: >
+    Keeps a plug/switch on while any of several PIR and/or presence sensors
+    detect occupancy (e.g. office + kitchen sightline to a monitor). Turns
+    off only once ALL sensors have been clear for a configurable delay, and
+    only operates within a configurable time window (forced off at window end).
+  domain: automation
+  input:
+    pir_sensors:
+      name: PIR Motion Sensors
+      description: One or more motion sensors (e.g. office PIR, kitchen PIR).
+      selector:
+        entity:
+          domain: binary_sensor
+          device_class: motion
+          multiple: true
+    presence_sensors:
+      name: Presence Sensors
+      description: Optional additional presence sensors (e.g. mmWave). Leave empty if none.
+      default: []
+      selector:
+        entity:
+          domain: binary_sensor
+          multiple: true
+    target_plug:
+      name: Plug / Switch
+      description: The switch entity to control (the monitor's plug).
+      selector:
+        entity:
+          domain: switch
+    clear_delay:
+      name: Clear Delay
+      description: How long ALL sensors must be clear before turning off.
+      default: 2
+      selector:
+        number:
+          min: 1
+          max: 60
+          unit_of_measurement: minutes
+          mode: box
+    active_start:
+      name: Active Window Start
+      description: Time of day the automation starts responding to presence.
+      default: "06:00:00"
+      selector:
+        time: {}
+    active_end:
+      name: Active Window End
+      description: Time of day the automation stops responding (plug forced off).
+      default: "23:00:00"
+      selector:
+        time: {}
+
+mode: restart
+
+variables:
+  pir_sensors: !input pir_sensors
+  presence_sensors: !input presence_sensors
+
+trigger:
+  - platform: state
+    entity_id: !input pir_sensors
+    to: "on"
+    id: motion_on
+  - platform: state
+    entity_id: !input presence_sensors
+    to: "on"
+    id: presence_on
+  - platform: state
+    entity_id: !input pir_sensors
+    to: "off"
+    for:
+      minutes: !input clear_delay
+    id: motion_off
+  - platform: state
+    entity_id: !input presence_sensors
+    to: "off"
+    for:
+      minutes: !input clear_delay
+    id: presence_off
+  - platform: time
+    at: !input active_end
+    id: window_end
+
+action:
+  - choose:
+      # Window end: force plug off regardless of presence
+      - conditions:
+          - condition: trigger
+            id: window_end
+        sequence:
+          - service: switch.turn_off
+            target:
+              entity_id: !input target_plug
+
+      # Any sensor active turns the plug ON, only inside the active window
+      - conditions:
+          - condition: trigger
+            id: [motion_on, presence_on]
+          - condition: time
+            after: !input active_start
+            before: !input active_end
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: !input target_plug
+
+      # A sensor clearing: only turn OFF if ALL sensors are now clear
+      - conditions:
+          - condition: trigger
+            id: [motion_off, presence_off]
+          - condition: template
+            value_template: >
+              {{ expand(pir_sensors) | selectattr('state', 'eq', 'on') | list | count == 0
+                 and expand(presence_sensors) | selectattr('state', 'eq', 'on') | list | count == 0 }}
+        sequence:
+          - service: switch.turn_off
+            target:
+              entity_id: !input target_plug
